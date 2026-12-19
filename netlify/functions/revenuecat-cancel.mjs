@@ -1,9 +1,10 @@
 // RevenueCat 웹훅 → 구독 해지 시 취소 설문, 구독 만료 시 재구독 안내 푸시를 보냄 (/.netlify/functions/revenuecat-cancel)
-// 앱이 RevenueCat 속성 fcm_token·app_language 를 올려 둬야 보낼 수 있음 (2.9.0 이후)
+// 앱이 RevenueCat 속성 fcm_token·app_language 를 올려 둬야 보낼 수 있음 (2.9.3 부터 올림)
+// fcm_token 이 없으면 (앱이 아직 토큰을 올리지 않은 구독자) 웹훅에 200 으로만 답하고 Discord 알림은 보내지 않음
 // 환경 변수 (Netlify 에만 둠, 출력·커밋 금지)
 // - RC_WEBHOOK_AUTH: RevenueCat 웹훅에 설정한 Authorization 헤더 값
 // - FCM_SERVICE_ACCOUNT: FCM 발송 권한이 있는 서비스 계정 JSON (project_id, client_email, private_key)
-// - DISCORD_WEBHOOK_URL: 발송 결과 알림 (없으면 생략)
+// - DISCORD_WEBHOOK_URL: 발송 결과 알림 — 실제로 보냈거나 보내다 실패한 경우만 (없으면 생략)
 import { createSign } from "node:crypto";
 
 const SURVEY_URL = "https://pastekeyboard.com/churn-survey/";
@@ -113,14 +114,13 @@ export default async (req) => {
   if (!shouldSend(event)) return new Response("skip", { status: 200 });
 
   const { lang, message } = buildMessage(event);
+  // 앱이 아직 토큰을 올리지 않은 구독자: 보낼 수 없으므로 알림 없이 끝냄
+  if (!message.token) return new Response("no token", { status: 200 });
+
   const where = `${event.environment === "SANDBOX" ? "[샌드박스] " : ""}${event.product_id || "-"} · ${event.country_code || "-"} · ${lang}`;
   const [what, push] = event.type === "EXPIRATION"
     ? [`구독 만료 (${event.expiration_reason})`, "재구독 안내 푸시"]
     : ["구독 해지", "설문 푸시"];
-  if (!message.token) {
-    await notifyDiscord(`${what} 발생 (${where}) — 푸시 토큰 없음(이전 버전), ${push} 못 보냄`);
-    return new Response("no token", { status: 200 });
-  }
 
   const sa = JSON.parse(process.env.FCM_SERVICE_ACCOUNT || "{}");
   if (!sa.private_key) return new Response("FCM_SERVICE_ACCOUNT not set", { status: 200 });
