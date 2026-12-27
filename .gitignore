@@ -1,1 +1,9 @@
-.vercel
+dist/
+node_modules/
+.vercel/
+.env*
+*.csv
+.wrangler/
+.dev.vars*
+public/
+*.local.sql

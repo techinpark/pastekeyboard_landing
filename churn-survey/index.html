@@ -136,7 +136,7 @@ button[disabled] { opacity: .6; cursor: default; }
     <h1 data-i18n="title">Tell us why you left</h1>
     <p class="lead" data-i18n="lead">A short survey for people who used Premium before. It takes less than 2 minutes.</p>
 
-    <form name="churn-survey" method="POST" data-netlify="true" netlify-honeypot="bot-field" novalidate>
+    <form name="churn-survey" method="POST" action="/api/survey" novalidate>
       <input type="hidden" name="form-name" value="churn-survey">
       <input type="hidden" name="lang" value="en">
       <input type="hidden" name="src" value="">
@@ -544,7 +544,7 @@ button[disabled] { opacity: .6; cursor: default; }
     button.textContent = T[current].sending;
     errorLine.style.display = "none";
 
-    fetch("/churn-survey/", {
+    fetch(form.action, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(new FormData(form)).toString()

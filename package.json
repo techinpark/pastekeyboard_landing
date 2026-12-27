@@ -1,0 +1,16 @@
+{
+  "name": "pastekeyboard-landing",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "node stage.mjs",
+    "deploy": "npm run build && wrangler deploy"
+  },
+  "engines": {
+    "node": "24.x"
+  },
+  "devDependencies": {
+    "wrangler": "^4.177.0"
+  }
+}

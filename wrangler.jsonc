@@ -1,0 +1,35 @@
+{
+  "name": "pastekeyboard-landing",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-05-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "404-page",
+    "run_worker_first": [
+      "/",
+      "/api/*",
+      "/.netlify/functions/*",
+      "/survey/",
+      "/churn-survey/"
+    ]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pastekeyboard-landing",
+      "database_id": "19354eeb-28c5-4114-99d9-63dfb3c380a0"
+    }
+  ],
+  "limits": {
+    "cpu_ms": 10
+  },
+  "routes": [
+    {
+      "pattern": "pastekeyboard.com/*",
+      "zone_name": "pastekeyboard.com"
+    }
+  ]
+}

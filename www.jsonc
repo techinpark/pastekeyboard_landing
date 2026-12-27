@@ -1,0 +1,13 @@
+{
+  "name": "pastekeyboard-www-redirect",
+  "compatibility_date": "2026-05-01",
+  "main": "redirect.mjs",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "www.pastekeyboard.com/*",
+      "zone_name": "pastekeyboard.com"
+    }
+  ]
+}

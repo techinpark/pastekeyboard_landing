@@ -1,5 +1,3 @@
-// Netlify Forms 응답이 저장될 때마다 실행되는 이벤트 함수 (함수 이름이 곧 이벤트 이름)
-// premium-survey·churn-survey 응답을 디스코드 채널로 보냄. 웹훅 주소는 Netlify 환경 변수 DISCORD_WEBHOOK_URL 에만 둠
 const LABELS = {
   usage: {
     selling: "판매·고객 응대",
@@ -84,26 +82,19 @@ const churnMessage = (d) => {
   };
 };
 
-export default async (req) => {
-  const webhook = process.env.DISCORD_WEBHOOK_URL;
-  if (!webhook) return new Response("DISCORD_WEBHOOK_URL not set", { status: 200 });
-
-  const { payload } = await req.json();
-  const message = payload?.form_name === "premium-survey" ? premiumMessage(payload.data ?? {})
-    : payload?.form_name === "churn-survey" ? churnMessage(payload.data ?? {})
-    : null;
-  if (!message) return new Response("skip", { status: 200 });
-
-  const d = payload.data ?? {};
-  const { title, fields } = message;
+async function notify(webhook, payload) {
+  const d = payload.data;
+  const { title, fields } = payload.form_name === "premium-survey" ? premiumMessage(d) : churnMessage(d);
   if (d.comment) fields.push({ name: "의견", value: clip(d.comment, 1000), inline: false });
   if (d.email) fields.push({ name: "인터뷰 가능 이메일", value: clip(d.email, 200), inline: false });
 
   const res = await fetch(webhook, {
     method: "POST",
+    signal: AbortSignal.timeout(5000),
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       username: "복붙키보드 설문",
+      allowed_mentions: { parse: [] },
       embeds: [{
         title,
         color: 0x26b8d6,
@@ -113,5 +104,68 @@ export default async (req) => {
       }],
     }),
   });
-  return new Response(res.ok ? "sent" : `discord ${res.status}`, { status: 200 });
+  if (!res.ok) throw new Error("Discord rejected survey notification");
+}
+
+const forms = {
+  "premium-survey": { usage: "usage", reason: "reason", feature: "feature", date_feature: "date_feature" },
+  "churn-survey": { usage: "usage", reason: "churn_reason", feature: "feature", comeback: "comeback" },
 };
+function parseSurvey(fields) {
+  const form = fields.get("form-name");
+  if (!Object.hasOwn(forms, form)) return null;
+  const data = {};
+  for (const [name, choices] of Object.entries(forms[form])) {
+    const value = fields.get(name);
+    if (!Object.hasOwn(LABELS[choices], value)) return null;
+    data[name] = value;
+  }
+  if (form === "premium-survey") {
+    data.keep = fields.get("keep");
+    if (!/^[1-5]$/.test(data.keep)) return null;
+  }
+  for (const [name, limit] of Object.entries({ comment: 2000, email: 200, feature_other: 200, reason_other: 200, src: 60 })) {
+    const value = fields.get(name)?.trim();
+    if (value && value.length > limit) return null;
+    if (value && (!name.endsWith("_other") || data[name.split("_")[0]] === "other")) data[name] = value;
+  }
+  data.lang = fields.get("lang") || "en";
+  if (!["ko", "en", "ja", "es", "th", "zh-Hant"].includes(data.lang)) return null;
+  return { form_name: form, created_at: new Date().toISOString(), data };
+}
+
+export async function handleSurvey(req, env) {
+  const reply = status => new Response(null, { status, headers: { "Cache-Control": "no-store" } });
+  if (req.method !== "POST") return reply(405);
+  const origin = req.headers.get("origin");
+  if (origin && origin !== new URL(req.url).origin) return reply(403);
+  if (req.headers.get("content-type")?.split(";")[0] !== "application/x-www-form-urlencoded") return reply(415);
+  if (Number(req.headers.get("content-length")) > 32768) return reply(413);
+  const body = await req.text();
+  if (new TextEncoder().encode(body).length > 32768) return reply(413);
+  const fields = new URLSearchParams(body);
+  if (fields.get("bot-field")) return reply(204);
+  const payload = parseSurvey(fields);
+  if (!payload) return reply(400);
+
+  const webhook = env.DISCORD_WEBHOOK_URL;
+  if (!webhook || !env.DB) return reply(503);
+  const id = crypto.randomUUID();
+  try {
+    await env.DB.prepare("INSERT INTO surveys (id, form_name, created_at, data) VALUES (?, ?, ?, ?)")
+      .bind(id, payload.form_name, payload.created_at, JSON.stringify(payload.data)).run();
+  } catch {
+    return reply(503);
+  }
+  let delivery = "sent";
+  try {
+    await notify(webhook, payload);
+  } catch {
+    delivery = "failed";
+    console.error("Survey saved but Discord delivery failed", id);
+  }
+  // A delivery error must never ask the customer to submit the same survey again.
+  await env.DB.prepare("UPDATE surveys SET delivery = ? WHERE id = ?")
+    .bind(delivery, id).run().catch(() => console.error("Survey status unavailable", id));
+  return reply(204);
+}
