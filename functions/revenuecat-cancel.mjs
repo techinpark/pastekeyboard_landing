@@ -117,6 +117,48 @@ async function notifyDiscord(env, text) {
   }).catch(() => {});
 }
 
+// FCM 이 다시 보내라고 안내하는 명시적 거절. 메시지가 접수되지 않은 것으로 봄 (확정 미전송)
+const RETRYABLE = [401, 429, 500, 503];
+
+// 전송 결과를 세 가지로 나눔
+// - sent: FCM 이 접수했다고 응답
+// - unsent: FCM 이 명시적으로 거절 (retry: 다시 보낼 수 있는지)
+// - unknown: 응답을 못 받았거나(타임아웃·연결 끊김) 게이트웨이 오류(502·504·52x)라 접수됐을 수도 있음. 다시 보내지 않음
+async function sendPush(sa, token, message) {
+  let res;
+  try {
+    res = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+      method: "POST",
+      signal: AbortSignal.timeout(12000),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+  } catch {
+    return { outcome: "unknown", retry: false, result: "응답 없음" };
+  }
+  if (res.status === 401) cached = undefined;
+  const result = `fcm ${res.status}`;
+  if (res.ok) return { outcome: "sent", retry: false, result: "sent" };
+  if (RETRYABLE.includes(res.status)) return { outcome: "unsent", retry: true, result };
+  const rejected = res.status >= 400 && res.status < 500 && res.status !== 408;
+  return { outcome: rejected ? "unsent" : "unknown", retry: false, result };
+}
+
+// 진행 중인 처리는 길어야 30초 안에 끝남. 이보다 오래된 processing 은 결과 불명
+const IN_FLIGHT_SECONDS = 180;
+
+// 같은 이벤트를 이미 처리했거나 처리 중이면 그 응답을, 처음이면 null 을 돌려줌
+async function previousAttempt(env, id, label) {
+  const row = await env.DB.prepare(`SELECT CASE WHEN state='done' THEN 'done'
+      WHEN updated_at < unixepoch()-${IN_FLIGHT_SECONDS} THEN 'unknown' ELSE 'busy' END AS status
+    FROM webhook_events WHERE id=?`).bind(id).first("status");
+  if (!row) return null;
+  if (row === "done") return new Response("duplicate");
+  if (row === "busy") return new Response("busy", { status: 503 });
+  await notifyDiscord(env, `${label} 이전 전송 결과 불명, 자동으로 다시 보내지 않음 · 확인 필요: ${id}`);
+  return new Response("unknown");
+}
+
 export default async (req, env) => {
   if (req.method !== "POST") return new Response("method", { status: 405 });
   const auth = env.RC_WEBHOOK_AUTH;
@@ -143,38 +185,44 @@ export default async (req, env) => {
     return new Response("FCM configuration unavailable", { status: 503 });
   }
 
-  // Claim before sending. A simultaneous retry must not trigger a second push.
   const id = event.id;
+  const seen = id && await previousAttempt(env, id, `${what} (${where}) — ${push}`);
+  if (seen) return seen;
+
+  // 토큰은 처리권을 잡기 전에 받음: 여기까지의 실패는 확정 미전송이고 기록도 남지 않아 다시 받으면 보냄
+  let token;
+  try {
+    token = await accessToken(sa);
+  } catch {
+    await notifyDiscord(env, `${what} 발생 (${where}) — ${push} 실패 error`);
+    return new Response("error", { status: 503 });
+  }
+
+  // 처리권은 이벤트 ID 마다 한 번만. 'processing' 은 전송을 시작했다는 기록이라 시간이 지나도 다시 가져가지 않음
   if (id) {
     const claim = await env.DB.prepare(`INSERT INTO webhook_events VALUES (?, 'processing', unixepoch())
-      ON CONFLICT(id) DO UPDATE SET updated_at=unixepoch()
-      WHERE state='processing' AND updated_at < unixepoch()-180`).bind(id).run();
-    if (!claim.meta.changes) {
-      const state = await env.DB.prepare("SELECT state FROM webhook_events WHERE id=?").bind(id).first("state");
-      return state === "done" ? new Response("duplicate") : new Response("busy", {status: 503});
-    }
+      ON CONFLICT(id) DO NOTHING`).bind(id).run();
+    if (!claim.meta.changes) return new Response("busy", { status: 503 });
   }
-  let result;
-  let retry = false;
-  try {
-    const res = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
-      method: "POST",
-      signal: AbortSignal.timeout(12000),
-      headers: { Authorization: `Bearer ${await accessToken(sa)}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
-    });
-    result = res.ok ? "sent" : `fcm ${res.status}`;
-    retry = res.status === 401 || res.status === 429 || res.status >= 500;
-    if (res.status === 401) cached = undefined;
-  } catch {
-    retry = true;
-    result = "error";
-  }
-  if (id) {
+
+  const { outcome, retry, result } = await sendPush(sa, token, message);
+
+  // 확정 미전송(재시도 가능) → 기록 삭제, 전송 확인·영구 거절 → done, 결과 불명 → processing 그대로 보존
+  let recorded = true;
+  if (id && outcome !== "unknown") {
     const sql = retry ? "DELETE FROM webhook_events WHERE id=? AND state='processing'"
       : "UPDATE webhook_events SET state='done', updated_at=unixepoch() WHERE id=?";
-    await env.DB.prepare(sql).bind(id).run();
+    // 기록에 실패하면 processing 이 남아 다시 보내지 않음
+    try { await env.DB.prepare(sql).bind(id).run(); } catch { recorded = false; }
   }
-  await notifyDiscord(env, `${what} 발생 (${where}) — ${push} ${result === "sent" ? "보냄" : "실패 " + result.replace("fcm ", "")}`);
-  return new Response(result, {status: retry ? 503 : 200});
+
+  const status = {
+    sent: "보냄",
+    unsent: `실패 ${result.replace("fcm ", "")}`,
+    unknown: `결과 불명 (${result}), 자동으로 다시 보내지 않음`,
+  }[outcome];
+  const review = id && (outcome === "unknown" || !recorded)
+    ? ` · 확인 필요${recorded ? "" : " (처리 기록 저장 실패)"}: ${id}` : "";
+  await notifyDiscord(env, `${what} 발생 (${where}) — ${push} ${status}${review}`);
+  return new Response(outcome === "unknown" ? "unknown" : result, { status: retry ? 503 : 200 });
 };
