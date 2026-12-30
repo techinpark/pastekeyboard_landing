@@ -28,7 +28,7 @@
   },
   "routes": [
     {
-      "pattern": "pastekeyboard.com/*",
+      "pattern": "https://pastekeyboard.com/*",
       "zone_name": "pastekeyboard.com"
     }
   ]

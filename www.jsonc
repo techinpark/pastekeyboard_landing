@@ -8,6 +8,10 @@
     {
       "pattern": "www.pastekeyboard.com/*",
       "zone_name": "pastekeyboard.com"
+    },
+    {
+      "pattern": "http://pastekeyboard.com/*",
+      "zone_name": "pastekeyboard.com"
     }
   ]
 }

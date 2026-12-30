@@ -21,3 +21,14 @@ test("current and cached URLs reach the same handlers without contacting externa
     assert.equal(await (await worker.fetch(req, {RC_WEBHOOK_AUTH:"test"})).text(),"test ok");
   }
 });
+
+test("redirect HTTP and www to HTTPS apex without dropping paths or query strings", async () => {
+  const { default: redirect } = await import("../redirect.mjs");
+  for (const origin of ["http://pastekeyboard.com", "http://www.pastekeyboard.com", "https://www.pastekeyboard.com"]) {
+    for (const path of ["/", "/ko/?s=a%2Fb", "/survey/?src=app", "/api/revenuecat-cancel"]) {
+      const result = await redirect.fetch(new Request(origin + path, {method: "POST"}));
+      assert.equal(result.status, 308);
+      assert.equal(result.headers.get("location"), "https://pastekeyboard.com" + path);
+    }
+  }
+});
